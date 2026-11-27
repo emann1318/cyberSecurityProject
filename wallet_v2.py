@@ -1,212 +1,499 @@
+"""
+wallet_v2.py
+Hardened educational FinTech wallet using synthetic data.
+Install dependency: python -m pip install pyotp
+"""
+
 import getpass
 import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
+from dataclasses import dataclass
 
 import pyotp
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(BASE, "users_v2.json")
 LOG = os.path.join(BASE, "audit_v2.log")
-MAX_FAILS, LOCK_SECONDS = 5, 60
-SCRYPT = dict(n=2**14, r=8, p=1, dklen=32)
+
+MAX_FAILS = 5
+LOCK_SECONDS = 60
+SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
 PERMISSIONS = {
     "customer": {"view_own_balance", "transfer", "view_own_history"},
     "admin": {"view_all_accounts", "view_audit_log"},
 }
 
-
-# ---------- password hashing ----------
-def hash_password(pw: str, salt: bytes | None = None) -> str:
-    salt = salt or os.urandom(16)
-    dk = hashlib.scrypt(pw.encode(), salt=salt, **SCRYPT)
-    return f"{salt.hex()}${dk.hex()}"
+_ACTIVE_SESSIONS = {}
 
 
-def verify_password(pw: str, stored: str) -> bool:
-    salt_hex, dk_hex = stored.split("$")
-    cand = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt_hex), **SCRYPT)
-    return hmac.compare_digest(cand.hex(), dk_hex)
+@dataclass(frozen=True)
+class Session:
+    username: str
+    token: str
 
 
-def policy_ok(pw: str) -> bool:
-    return (len(pw) >= 12 and any(c.isupper() for c in pw)
-            and any(c.islower() for c in pw) and any(c.isdigit() for c in pw))
+# ---------- Password Hashing ----------
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    if salt is None:
+        salt = os.urandom(16)
+
+    derived = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        **SCRYPT
+    )
+
+    return f"{salt.hex()}${derived.hex()}"
 
 
-_DUMMY = hash_password("dummy-for-constant-timing")
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        salt_hex, key_hex = stored.split("$", 1)
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(key_hex)
+
+        candidate = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            **SCRYPT
+        )
+
+        return hmac.compare_digest(candidate, expected)
+
+    except (ValueError, TypeError):
+        return False
 
 
-# ---------- TOTP 2FA (pyotp, same approach as Assignment 2) ----------
+def policy_ok(password: str) -> bool:
+    return (
+        len(password) >= 12
+        and any(char.isupper() for char in password)
+        and any(char.islower() for char in password)
+        and any(char.isdigit() for char in password)
+    )
+
+
+_DUMMY_HASH = hash_password("dummy-password-for-timing")
+
+
+# ---------- TOTP Authentication ----------
+
 def new_secret() -> str:
     return pyotp.random_base32()
 
 
 def totp(secret: str) -> str:
-    """Current OTP. Testing/demo convenience only - a real system never shows this."""
+    """Demo helper only. Never display OTPs in production."""
     return pyotp.TOTP(secret).now()
 
 
 def verify_totp(secret: str, code: str) -> bool:
-    return pyotp.TOTP(secret).verify(code, valid_window=1)  # +/-1 step clock drift
+    return pyotp.TOTP(secret).verify(code, valid_window=1)
 
 
-# ---------- storage / logging ----------
+# ---------- Storage and Audit Logging ----------
+
 def load() -> dict:
-    with open(DB) as f:
-        return json.load(f)
+    with open(DB, "r", encoding="utf-8") as file:
+        return json.load(file)
 
 
 def save(db: dict) -> None:
-    with open(DB, "w") as f:
-        json.dump(db, f, indent=2)
+    with open(DB, "w", encoding="utf-8") as file:
+        json.dump(db, file, indent=2)
 
 
 def log(event: str) -> None:
-    with open(LOG, "a") as f:
-        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {event}\n")
+    safe_event = str(event).replace("\r", " ").replace("\n", " ")
+
+    with open(LOG, "a", encoding="utf-8") as file:
+        file.write(
+            f"{time.strftime('%Y-%m-%d %H:%M:%S')} {safe_event}\n"
+        )
 
 
 def seed(quiet: bool = False) -> dict:
+    """Reset synthetic demo accounts and return their TOTP secrets."""
+
     users = {
         "alice": ("Alice#Secure2026!", "customer", 10000),
         "bob": ("Bob#Secure2026!x", "customer", 5000),
         "admin": ("Admin#Secure2026!", "admin", 0),
     }
-    db, secrets = {}, {}
-    for u, (pw, role, bal) in users.items():
-        secrets[u] = new_secret()
-        db[u] = {"pw": hash_password(pw), "totp_secret": secrets[u], "role": role,
-                 "balance": bal, "history": [], "fails": 0, "locked_until": 0}
+
+    db = {}
+    secrets_by_user = {}
+
+    for username, (password, role, balance) in users.items():
+
+        if not policy_ok(password):
+            raise ValueError(
+                f"Seed password for {username} does not meet policy"
+            )
+
+        secret = new_secret()
+        secrets_by_user[username] = secret
+
+        db[username] = {
+            "pw": hash_password(password),
+            "totp_secret": secret,
+            "role": role,
+            "balance": balance,
+            "history": [],
+            "fails": 0,
+            "locked_until": 0,
+        }
+
     save(db)
-    if os.path.exists(LOG):
-        os.remove(LOG)
+    _ACTIVE_SESSIONS.clear()
+
+    with open(LOG, "w", encoding="utf-8"):
+        pass
+
     if not quiet:
-        print("Seeded synthetic users. TOTP secrets (add to an authenticator app):")
-        for u, s in secrets.items():
-            print(f"  {u}: {s}")
-    return secrets
+        print("Synthetic accounts created.")
+        print(
+            "For this local demonstration only, "
+            "add these secrets to an authenticator app:"
+        )
+
+        for username, secret in secrets_by_user.items():
+            print(f"  {username}: {secret}")
+
+    return secrets_by_user
 
 
-# ---------- authentication ----------
-def authenticate(username: str, password: str, otp: str) -> tuple[bool, str]:
+# ---------- Authentication and Sessions ----------
+
+def _safe_username(username: str) -> str:
+    return str(username).replace("\r", "").replace("\n", "")[:64]
+
+
+def authenticate(
+    username: str,
+    password: str,
+    otp: str
+) -> tuple[Session | None, str]:
+
     db = load()
-    rec = db.get(username)
-    if rec is None:
-        verify_password(password, _DUMMY)          # equalise timing
-        log(f"LOGIN_FAIL unknown_user={username}")
-        return False, "Invalid credentials"
-    if rec["locked_until"] > time.time():
-        log(f"LOGIN_BLOCKED {username} (locked)")
-        return False, "Account temporarily locked"
-    pw_ok = verify_password(password, rec["pw"])
-    otp_ok = verify_totp(rec["totp_secret"], otp)
-    if pw_ok and otp_ok:
-        rec["fails"] = 0
+    record = db.get(username)
+    safe_user = _safe_username(username)
+
+    if record is None:
+        verify_password(password, _DUMMY_HASH)
+        log(f"LOGIN_FAIL unknown_user={safe_user}")
+        return None, "Invalid credentials"
+
+    if record["locked_until"] > time.time():
+        log(f"LOGIN_BLOCKED user={safe_user}")
+        return None, "Account temporarily locked"
+
+    password_ok = verify_password(password, record["pw"])
+    otp_ok = verify_totp(record["totp_secret"], otp)
+
+    if password_ok and otp_ok:
+
+        record["fails"] = 0
+        record["locked_until"] = 0
         save(db)
-        log(f"LOGIN_OK {username}")
-        return True, "OK"
-    rec["fails"] += 1
-    if rec["fails"] >= MAX_FAILS:
-        rec["locked_until"] = time.time() + LOCK_SECONDS
-        rec["fails"] = 0
-        log(f"LOCKOUT {username}")
+
+        token = secrets.token_urlsafe(32)
+
+        session = Session(
+            username=username,
+            token=token
+        )
+
+        _ACTIVE_SESSIONS[token] = username
+
+        log(f"LOGIN_OK user={safe_user}")
+
+        return session, "OK"
+
+    record["fails"] += 1
+
+    log(
+        f"LOGIN_FAIL user={safe_user} "
+        f"password_ok={password_ok} otp_ok={otp_ok}"
+    )
+
+    if record["fails"] >= MAX_FAILS:
+
+        record["locked_until"] = time.time() + LOCK_SECONDS
+        record["fails"] = 0
+
+        log(
+            f"LOCKOUT user={safe_user} "
+            f"duration_seconds={LOCK_SECONDS}"
+        )
+
     save(db)
-    log(f"LOGIN_FAIL {username}")
-    return False, "Invalid credentials"              # never reveal which factor failed
+
+    return None, "Invalid credentials"
 
 
-# ---------- RBAC ----------
-def require(db: dict, user: str, action: str) -> None:
-    if action not in PERMISSIONS.get(db[user]["role"], set()):
-        log(f"DENIED {user} -> {action}")
-        raise PermissionError(f"{user} is not allowed to {action}")
+def logout(session: Session) -> None:
+
+    if isinstance(session, Session):
+        _ACTIVE_SESSIONS.pop(session.token, None)
+
+        log(
+            f"LOGOUT user={_safe_username(session.username)}"
+        )
 
 
-def get_balance(user: str) -> int:
+def require(db: dict, session: Session, action: str) -> str:
+    """Validate an issued session and check its role's permission."""
+
+    if not isinstance(session, Session):
+        log(f"DENIED invalid_session -> {action}")
+        raise PermissionError(
+            "A valid authenticated session is required"
+        )
+
+    registered_user = _ACTIVE_SESSIONS.get(session.token)
+
+    if (
+        registered_user != session.username
+        or session.username not in db
+    ):
+        log(f"DENIED invalid_or_expired_session -> {action}")
+        raise PermissionError(
+            "A valid authenticated session is required"
+        )
+
+    role = db[session.username]["role"]
+
+    if action not in PERMISSIONS.get(role, set()):
+        log(f"DENIED {session.username} -> {action}")
+
+        raise PermissionError(
+            f"{session.username} is not allowed to {action}"
+        )
+
+    return session.username
+
+
+# ---------- Wallet Operations ----------
+
+def get_balance(session: Session) -> int:
+
     db = load()
-    require(db, user, "view_own_balance")
-    return db[user]["balance"]
+
+    username = require(
+        db,
+        session,
+        "view_own_balance"
+    )
+
+    return db[username]["balance"]
 
 
-def get_history(user: str) -> list:
+def get_history(session: Session) -> list:
+
     db = load()
-    require(db, user, "view_own_history")
-    return db[user]["history"]
+
+    username = require(
+        db,
+        session,
+        "view_own_history"
+    )
+
+    return db[username]["history"]
 
 
-def transfer(sender: str, to: str, amount: int) -> str:
+def transfer(
+    session: Session,
+    recipient: str,
+    amount: int
+) -> str:
+
     db = load()
-    require(db, sender, "transfer")
-    if to not in db or to == sender or db[to]["role"] != "customer":
-        return "Invalid recipient"
-    if not isinstance(amount, int) or amount <= 0:
-        log(f"INVALID_AMOUNT {sender} {amount}")
+
+    sender = require(
+        db,
+        session,
+        "transfer"
+    )
+
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, int)
+        or amount <= 0
+    ):
+
+        log(
+            f"INVALID_AMOUNT user={sender} amount={amount}"
+        )
+
         return "Amount must be a positive whole number"
+
+    if recipient not in db or recipient == sender:
+        return "Invalid recipient"
+
+    if db[recipient]["role"] != "customer":
+        return "Invalid recipient"
+
     if db[sender]["balance"] < amount:
         return "Insufficient funds"
+
     db[sender]["balance"] -= amount
-    db[to]["balance"] += amount
-    db[sender]["history"].append(f"sent {amount} to {to}")
-    db[to]["history"].append(f"received {amount} from {sender}")
+    db[recipient]["balance"] += amount
+
+    db[sender]["history"].append(
+        f"sent {amount} to {recipient}"
+    )
+
+    db[recipient]["history"].append(
+        f"received {amount} from {sender}"
+    )
+
     save(db)
-    log(f"TRANSFER {sender}->{to} {amount}")
+
+    log(
+        f"TRANSFER {sender}->{recipient} amount={amount}"
+    )
+
     return "Transfer complete"
 
 
-def admin_list_all(user: str) -> dict:
+def admin_list_all(session: Session) -> dict:
+
     db = load()
-    require(db, user, "view_all_accounts")
-    return {u: r["balance"] for u, r in db.items()}
+
+    username = require(
+        db,
+        session,
+        "view_all_accounts"
+    )
+
+    return {
+        user: record["balance"]
+        for user, record in db.items()
+    }
 
 
-def view_audit_log(user: str) -> str:
-    require(load(), user, "view_audit_log")
-    with open(LOG) as f:
-        return f.read()
+def view_audit_log(session: Session) -> str:
+
+    db = load()
+
+    require(
+        db,
+        session,
+        "view_audit_log"
+    )
+
+    if not os.path.exists(LOG):
+        return "(audit log is empty)"
+
+    with open(LOG, "r", encoding="utf-8") as file:
+        return file.read()
 
 
-# ---------- CLI ----------
+# ---------- Command-Line Interface ----------
+
 def main() -> None:
+
     import sys
+
     if len(sys.argv) > 1 and sys.argv[1] == "seed":
         seed()
         return
-    if len(sys.argv) > 2 and sys.argv[1] == "otp":   # demo helper only
-        print(totp(load()[sys.argv[2]]["totp_secret"]))
+
+    if len(sys.argv) > 2 and sys.argv[1] == "otp":
+
+        username = sys.argv[2]
+        record = load().get(username)
+
+        if record is None:
+            print("Unknown user")
+        else:
+            print(totp(record["totp_secret"]))
+
         return
+
     if not os.path.exists(DB):
         seed()
-    user = input("Username: ")
-    pw = getpass.getpass("Password: ")
-    ok, msg = authenticate(user, pw, input("6-digit OTP: "))
-    if not ok:
-        print(msg)
+
+    username = input("Username: ").strip()
+    password = getpass.getpass("Password: ")
+    otp = input("6-digit OTP: ").strip()
+
+    session, message = authenticate(
+        username,
+        password,
+        otp
+    )
+
+    if session is None:
+        print(message)
         return
-    role = load()[user]["role"]
-    print(f"Logged in as {user} ({role})")
-    while True:
-        cmd = input("\n[balance | transfer | history | accounts | log | quit] > ").strip()
-        try:
-            if cmd == "balance":
-                print(get_balance(user))
-            elif cmd == "transfer":
-                print(transfer(user, input("To: "), int(input("Amount: "))))
-            elif cmd == "history":
-                print("\n".join(get_history(user)) or "(none)")
-            elif cmd == "accounts":
-                print(admin_list_all(user))
-            elif cmd == "log":
-                print(view_audit_log(user))
-            elif cmd == "quit":
-                break
-        except PermissionError as e:
-            print("Denied:", e)
-        except ValueError:
-            print("Invalid input")
+
+    role = load()[session.username]["role"]
+
+    print(
+        f"Logged in as {session.username} ({role})"
+    )
+
+    try:
+
+        while True:
+
+            command = input(
+                "\n[balance | transfer | history | accounts | log | quit] > "
+            ).strip().lower()
+
+            try:
+
+                if command == "balance":
+                    print(get_balance(session))
+
+                elif command == "transfer":
+
+                    recipient = input("To: ").strip()
+
+                    try:
+                        amount = int(
+                            input("Amount: ").strip()
+                        )
+
+                    except ValueError:
+                        print("Amount must be a whole number")
+                        continue
+
+                    print(
+                        transfer(session, recipient, amount)
+                    )
+
+                elif command == "history":
+
+                    print(
+                        "\n".join(get_history(session)) or "(none)"
+                    )
+
+                elif command == "accounts":
+                    print(admin_list_all(session))
+
+                elif command == "log":
+                    print(view_audit_log(session))
+
+                elif command == "quit":
+                    break
+
+                else:
+                    print("Unknown command")
+
+            except PermissionError as error:
+                print("Denied:", error)
+
+    finally:
+        logout(session)
 
 
 if __name__ == "__main__":
