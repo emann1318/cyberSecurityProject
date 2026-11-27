@@ -72,7 +72,3 @@ This is a toy project, not production software: JSON file storage (no encryption
 
 
 
-
-## Generative AI disclosure
-
-Generative AI (Claude) was used to help generate initial code for the app, hashing, TOTP, RBAC and the attack script. The team reviewed, ran and understood the code.
