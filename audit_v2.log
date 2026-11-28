@@ -1,0 +1,12 @@
+2026-11-28 23:26:02 LOGIN_FAIL user=bob password_ok=True otp_ok=False
+2026-11-28 23:26:02 LOGIN_OK user=bob
+2026-11-28 23:26:02 LOGIN_FAIL user=alice password_ok=False otp_ok=False
+2026-11-28 23:26:02 LOGIN_FAIL user=alice password_ok=False otp_ok=False
+2026-11-28 23:26:03 LOGIN_FAIL user=alice password_ok=False otp_ok=False
+2026-11-28 23:26:03 LOGIN_FAIL user=alice password_ok=False otp_ok=False
+2026-11-28 23:26:03 LOGIN_FAIL user=alice password_ok=False otp_ok=False
+2026-11-28 23:26:03 LOCKOUT user=alice duration_seconds=60
+2026-11-28 23:26:03 LOGIN_BLOCKED user=alice
+2026-11-28 23:26:03 DENIED bob -> view_all_accounts
+2026-11-28 23:26:03 INVALID_AMOUNT user=bob amount=-500
+2026-11-28 23:26:03 LOGOUT user=bob

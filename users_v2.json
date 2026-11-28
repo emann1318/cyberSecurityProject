@@ -1,0 +1,29 @@
+{
+  "alice": {
+    "pw": "b3e9808d89d21990437e887fc8d5d359$2c54f1a7f06e9768aca8a82db0cb4163bed3119cffaa4912136983790e227d80",
+    "totp_secret": "KD2RQB2YGVARUZ2NWT2YCZKSEOYHNTP3",
+    "role": "customer",
+    "balance": 10000,
+    "history": [],
+    "fails": 0,
+    "locked_until": 1795890423.2810338
+  },
+  "bob": {
+    "pw": "e540c4d0817a5a57f4fa4984b3012fe9$16e7297bdd6ec528f7d2c4b3678ab6660118a38ee621151c794fb6ed6c4ebc9e",
+    "totp_secret": "USQANVXRQR7EQ2RREL35TT2ALRDGBWGV",
+    "role": "customer",
+    "balance": 5000,
+    "history": [],
+    "fails": 0,
+    "locked_until": 0
+  },
+  "admin": {
+    "pw": "d7864a917d579bf2def714072f0f733f$524ce0d7277b43e15b53f8e157cd2cae01d251ef162e7ccd19ff5ec6050ef82d",
+    "totp_secret": "ALTA3YCHD7VFRU7LNLMEJFL6GDMIGHUM",
+    "role": "admin",
+    "balance": 0,
+    "history": [],
+    "fails": 0,
+    "locked_until": 0
+  }
+}
